@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Vet & Test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Build & Package Release Archives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart("v")
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+
+          foreach ($arch in @("amd64", "arm64")) {
+            $stage = Join-Path "dist" "stage-$arch"
+            New-Item -ItemType Directory -Force -Path (Join-Path $stage "skills\tip") | Out-Null
+
+            $env:GOARCH = $arch
+            $ldflags = "-s -w -X github.com/ciceroaware/tip/internal/cli.Version=$version"
+            go build -trimpath -ldflags=$ldflags -o (Join-Path $stage "tip.exe") ./cmd/tip
+
+            Copy-Item README.md $stage
+            Copy-Item LICENSE $stage
+            Copy-Item skills\tip\SKILL.md (Join-Path $stage "skills\tip\SKILL.md")
+
+            $zipPath = Join-Path "dist" "tip-$tag-windows-$arch.zip"
+            Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -Force
+          }
+
+          $checksumLines = Get-ChildItem dist\*.zip | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $checksumLines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag `
+            dist/tip-$tag-windows-amd64.zip `
+            dist/tip-$tag-windows-arm64.zip `
+            dist/SHA256SUMS.txt `
+            --title $tag `
+            --generate-notes `
+            --verify-tag

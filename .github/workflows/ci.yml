@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Test & Build (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        shell: pwsh
+        run: |
+          $unformatted = gofmt -l .
+          if ($unformatted) {
+            Write-Error "Files need gofmt:`n$unformatted"
+            exit 1
+          }
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -v -count=1 ./...
+
+      - name: Build windows/amd64 and windows/arm64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+
+          $env:GOARCH = "amd64"
+          go build -trimpath -ldflags="-s -w" -o dist/tip-windows-amd64.exe ./cmd/tip
+
+          $env:GOARCH = "arm64"
+          go build -trimpath -ldflags="-s -w" -o dist/tip-windows-arm64.exe ./cmd/tip
+
+      - name: Smoke test amd64 binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\dist\tip-windows-amd64.exe --version
+          .\dist\tip-windows-amd64.exe list --json | Out-Null
